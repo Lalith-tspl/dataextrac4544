@@ -1,11 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { LineChart, Line, BarChart, Bar, PieChart, Pie, Cell, AreaChart, Area, ScatterChart, Scatter, RadarChart, Radar, PolarGrid, PolarAngleAxis, PolarRadiusAxis, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, ReferenceLine } from 'recharts';
-import { Upload, Users, Activity, TrendingUp, FileText, Download, Search, Filter, Menu, X, AlertCircle, CheckCircle, Clock, Heart, BarChart2, Eye, Sparkles, Zap, Database, RefreshCw, Folder } from 'lucide-react';
+import { Upload, Users, Activity, TrendingUp, FileText, Download, Search, Filter, Menu, X, AlertCircle, CheckCircle, Clock, Heart, BarChart2, Eye, Sparkles, Zap, Database, RefreshCw, Folder, MessageCircle, GitCompare } from 'lucide-react';
 import { api } from './api';
 import StudyGallery from './components/StudyGallery';
 import StudyWorkspace from './components/StudyWorkspace';
 import CreateStudyModal from './components/CreateStudyModal';
 import CaseStudyDashboard from './components/CaseStudyDashboard';
+import ComparisonDashboard from './components/ComparisonDashboard';
+import AIChatPanel from './components/AIChatPanel';
 
 const MedicalDashboard = () => {
   const [activeTab, setActiveTab] = useState('upload');
@@ -48,6 +50,9 @@ const MedicalDashboard = () => {
   const [studyView, setStudyView] = useState('gallery'); // 'gallery' or 'workspace'
   const [selectedStudyId, setSelectedStudyId] = useState(null);
   const [showCreateStudyModal, setShowCreateStudyModal] = useState(false);
+
+  // AI Chat State
+  const [chatOpen, setChatOpen] = useState(false);
 
   const handleFileUpload = async (e) => {
     const files = Array.from(e.target.files);
@@ -470,6 +475,7 @@ const MedicalDashboard = () => {
             <TabButton icon={Upload} label="Upload & Process" id="upload" badge={uploadedFiles.length || null} />
             <TabButton icon={Users} label="Patient Records" id="patients" />
             <TabButton icon={Folder} label="Case Studies" id="studies" />
+            <TabButton icon={GitCompare} label="Smart Comparison" id="smart-comparison" />
             <TabButton icon={Sparkles} label="AI Visualization" id="visualization" />
             <TabButton icon={TrendingUp} label="Parameter Trends" id="trends" />
             <TabButton icon={BarChart2} label="Comparison" id="comparison" />
@@ -1111,21 +1117,32 @@ const MedicalDashboard = () => {
           {activeTab === 'studies' && (
             <CaseStudyDashboard />
           )}
+
+          {/* Smart Comparison Tab */}
+          {activeTab === 'smart-comparison' && (
+            <ComparisonDashboard />
+          )}
         </div>
       </div>
 
-      {/* Create Study Modal */}
-      <CreateStudyModal
-        isOpen={showCreateStudyModal}
-        onClose={() => setShowCreateStudyModal(false)}
-        onSuccess={(result) => {
-          console.log('Study created:', result);
-          if (result.study_id) {
-            setSelectedStudyId(result.study_id);
-            setStudyView('workspace');
-          }
-        }}
-      />
+      {/* Floating AI Chat Button */}
+      <button
+        onClick={() => setChatOpen(!chatOpen)}
+        className="fixed bottom-6 right-6 w-14 h-14 bg-gradient-to-br from-purple-600 to-blue-600 rounded-full shadow-lg hover:shadow-xl transition-all z-40 flex items-center justify-center"
+        title="AI Assistant"
+      >
+        <MessageCircle className="w-6 h-6 text-white" />
+      </button>
+
+      {/* AI Chat Panel */}
+      {chatOpen && (
+        <AIChatPanel
+          studyId={selectedStudyId}
+          patientId={selectedPatient?.patient_id}
+          context={{ activeTab, selectedParameters }}
+          onClose={() => setChatOpen(false)}
+        />
+      )}
     </div>
   );
 };

@@ -3,6 +3,10 @@ FastAPI-based OCR Processor - Lightweight alternative to Docling
 Integrates with the medical document processing pipeline
 """
 
+# Load environment variables FIRST
+from dotenv import load_dotenv
+load_dotenv()
+print("✅ Environment variables loaded from .env")
 
 from fastapi import FastAPI, File, UploadFile, HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -10,7 +14,12 @@ from fastapi.middleware.cors import CORSMiddleware
 import subprocess
 import os
 import tempfile
-import img2pdf
+try:
+    import img2pdf
+    HAS_IMG2PDF = True
+except ImportError:
+    HAS_IMG2PDF = False
+    print("⚠️ img2pdf not installed - image to PDF conversion disabled")
 import pymupdf4llm
 import pymupdf
 import concurrent.futures
@@ -415,8 +424,11 @@ def process_file(file_content: bytes, filename: str, force_ocr: bool, file_id: s
             if ext == '.pdf':
                 pdf_path = input_path
             elif ext in ['.jpg', '.jpeg', '.png', '.tiff', '.bmp']:
-                with open(pdf_path, "wb") as f:
-                    f.write(img2pdf.convert(input_path))
+                if HAS_IMG2PDF:
+                    with open(pdf_path, "wb") as f:
+                        f.write(img2pdf.convert(input_path))
+                else:
+                    raise HTTPException(status_code=500, detail="img2pdf not installed - cannot convert images to PDF")
             elif ext in ['.txt', '.csv', '.docx', '.doc']:
                 # Try LibreOffice conversion (may not be available on Windows)
                 try:
@@ -705,6 +717,38 @@ try:
     logger.info(f"Study management API routes loaded - {len(study_router.routes)} routes")
 except Exception as e:
     logger.error(f"ERROR: Study management API routes not loaded: {e}")
+    import traceback
+    traceback.print_exc()
+
+# ═══════════════════════════════════════════════════════════════
+# COMPARISON & ANALYTICS ROUTES
+# ═══════════════════════════════════════════════════════════════
+try:
+    try:
+        from src.comparison_routes import router as comparison_router
+    except ImportError:
+        from comparison_routes import router as comparison_router
+    
+    app.include_router(comparison_router)
+    logger.info(f"Comparison analytics API routes loaded - {len(comparison_router.routes)} routes")
+except Exception as e:
+    logger.error(f"ERROR: Comparison analytics routes not loaded: {e}")
+    import traceback
+    traceback.print_exc()
+
+# ═══════════════════════════════════════════════════════════════
+# AI CHAT ROUTES
+# ═══════════════════════════════════════════════════════════════
+try:
+    try:
+        from src.chat_routes import router as chat_router
+    except ImportError:
+        from chat_routes import router as chat_router
+    
+    app.include_router(chat_router)
+    logger.info(f"AI Chat API routes loaded - {len(chat_router.routes)} routes")
+except Exception as e:
+    logger.error(f"ERROR: AI Chat routes not loaded: {e}")
     import traceback
     traceback.print_exc()
 

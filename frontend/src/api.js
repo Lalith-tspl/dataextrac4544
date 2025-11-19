@@ -64,7 +64,13 @@ api.studies = {
   },
   patients: {
     list: (studyId) => axios.get(`${API_BASE}/studies/${studyId}/patients`),
-    add: (studyId, patientId) => axios.post(`${API_BASE}/studies/${studyId}/patients/${patientId}/add`),
+    add: (studyId, patientCode, groupId = null) => 
+      axios.post(`${API_BASE}/studies/${studyId}/patients/add`, { 
+        patient_code: patientCode, 
+        group_id: groupId 
+      }),
+    addById: (studyId, patientId, groupId = null) => 
+      axios.post(`${API_BASE}/studies/${studyId}/patients/${patientId}/add`, { group_id: groupId }),
     remove: (studyId, patientId) => axios.delete(`${API_BASE}/studies/${studyId}/patients/${patientId}`),
   },
   groups: {
@@ -89,8 +95,59 @@ api.studies = {
     get: (studyId) => axios.get(`${API_BASE}/studies/${studyId}/findings`),
   },
   export: {
+    preview: (studyId) => axios.get(`${API_BASE}/studies/${studyId}/export/preview`),
     json: (studyId) => axios.get(`${API_BASE}/studies/${studyId}/export/json`),
     excel: (studyId) => axios.get(`${API_BASE}/studies/${studyId}/export/excel`, { responseType: 'blob' }),
     csv: (studyId) => axios.get(`${API_BASE}/studies/${studyId}/export/csv`, { responseType: 'blob' }),
   },
+};
+
+// ═══════════════════════════════════════════════════════════════
+// COMPARISON & ANALYTICS API
+// ═══════════════════════════════════════════════════════════════
+api.comparison = {
+  crossStudy: (studyIds, parameters) => 
+    axios.post(`${API_BASE}/comparison/cross-study`, { study_ids: studyIds, parameters }),
+  
+  statisticalTest: (testType, groups, groupNames = null) => 
+    axios.post(`${API_BASE}/comparison/statistical-test`, { 
+      test_type: testType, 
+      groups, 
+      group_names: groupNames 
+    }),
+  
+  correlationMatrix: (studyId, parameters = null) => 
+    axios.post(`${API_BASE}/comparison/correlation-matrix`, { 
+      study_id: studyId, 
+      parameters 
+    }),
+  
+  cohortMatching: (studyId, patientId, topN = 5) => 
+    axios.get(`${API_BASE}/comparison/cohort-matching/${studyId}/${patientId}?top_n=${topN}`),
+};
+
+// ═══════════════════════════════════════════════════════════════
+// AI CHAT API
+// ═══════════════════════════════════════════════════════════════
+api.chat = {
+  sendMessage: (message, studyId = null, patientId = null, context = null) => 
+    axios.post(`${API_BASE}/chat/message`, { 
+      message, 
+      study_id: studyId, 
+      patient_id: patientId, 
+      context 
+    }),
+  
+  getHistory: (studyId = null, patientId = null, limit = 50) => 
+    axios.post(`${API_BASE}/chat/history`, { 
+      study_id: studyId, 
+      patient_id: patientId, 
+      limit 
+    }),
+  
+  clearHistory: (studyId) => 
+    axios.delete(`${API_BASE}/chat/history/${studyId}`),
+  
+  getSuggestions: (studyId) => 
+    axios.get(`${API_BASE}/chat/suggestions/${studyId}`),
 };

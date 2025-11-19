@@ -9,6 +9,52 @@
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
 -- ═══════════════════════════════════════════════════════════════
+-- NEW FEATURES: CHAT, COMPARISON, STATISTICAL ANALYSIS
+-- ═══════════════════════════════════════════════════════════════
+
+-- Chat Messages Table
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    study_id UUID,
+    patient_id TEXT,
+    user_message TEXT NOT NULL,
+    ai_response TEXT NOT NULL,
+    context JSONB,
+    citations JSONB,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_chat_study ON chat_messages(study_id);
+CREATE INDEX IF NOT EXISTS idx_chat_patient ON chat_messages(patient_id);
+CREATE INDEX IF NOT EXISTS idx_chat_created ON chat_messages(created_at DESC);
+
+-- Comparison Sessions Table
+CREATE TABLE IF NOT EXISTS comparison_sessions (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    name TEXT NOT NULL,
+    study_ids UUID[] NOT NULL,
+    parameters TEXT[] NOT NULL,
+    config JSONB,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_comparison_created ON comparison_sessions(created_at DESC);
+
+-- Statistical Test Results Cache
+CREATE TABLE IF NOT EXISTS statistical_results (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    comparison_id UUID REFERENCES comparison_sessions(id) ON DELETE CASCADE,
+    test_type TEXT NOT NULL,
+    groups_compared TEXT[] NOT NULL,
+    results JSONB NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_statistical_comparison ON statistical_results(comparison_id);
+CREATE INDEX IF NOT EXISTS idx_statistical_type ON statistical_results(test_type);
+
+-- ═══════════════════════════════════════════════════════════════
 -- PATIENTS TABLE
 -- ═══════════════════════════════════════════════════════════════
 CREATE TABLE IF NOT EXISTS patients (

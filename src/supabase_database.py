@@ -115,6 +115,50 @@ class SupabaseManager:
         """Alias for create_patient (SQLite compatibility)"""
         return self.create_patient(name, age, gender, contact)
     
+    def get_patient_by_code(self, patient_code: str) -> Optional[Dict]:
+        """Get patient by patient code/ID (e.g., P026 or 26)"""
+        try:
+            print(f"🔍 [DB] Looking up patient by code/ID: {patient_code}")
+            
+            # Try to extract numeric ID from code (e.g., P026 -> 26)
+            if patient_code.upper().startswith('P'):
+                try:
+                    numeric_id = int(patient_code[1:])  # Remove 'P' and convert to int
+                    print(f"🔍 [DB] Extracted numeric ID: {numeric_id}")
+                    
+                    result = self.client.table("patients")\
+                        .select("*")\
+                        .eq("patient_id", numeric_id)\
+                        .execute()
+                    
+                    if result.data:
+                        print(f"✅ [DB] Found patient: {result.data[0].get('name')} (ID: {result.data[0].get('patient_id')})")
+                        return result.data[0]
+                except ValueError:
+                    print(f"⚠️ [DB] Could not extract numeric ID from: {patient_code}")
+            
+            # If not P-format or extraction failed, try as direct numeric ID
+            try:
+                numeric_id = int(patient_code)
+                result = self.client.table("patients")\
+                    .select("*")\
+                    .eq("patient_id", numeric_id)\
+                    .execute()
+                
+                if result.data:
+                    print(f"✅ [DB] Found patient: {result.data[0].get('name')} (ID: {result.data[0].get('patient_id')})")
+                    return result.data[0]
+            except ValueError:
+                pass
+            
+            print(f"❌ [DB] No patient found with code/ID: {patient_code}")
+            return None
+        except Exception as e:
+            print(f"❌ [DB] Error getting patient by code: {e}")
+            import traceback
+            traceback.print_exc()
+            return None
+    
     def get_patient_by_name(self, name: str) -> Optional[Dict]:
         """Get patient by exact name"""
         try:
@@ -550,15 +594,35 @@ class SupabaseManager:
         return self.create_study_group(study_id, group_name, description, color)
     
     def get_study_groups(self, study_id: int) -> List[Dict]:
-        """Get all groups for a study"""
+        """Get all groups for a study with patient counts"""
         try:
+            print(f"🔍 [GROUPS] Getting groups for study {study_id}")
+            
+            # Get all groups
             result = self.client.table("study_groups")\
                 .select("*")\
                 .eq("study_id", study_id)\
                 .execute()
-            return result.data
+            
+            groups = result.data
+            print(f"🔍 [GROUPS] Found {len(groups)} groups")
+            
+            # Add patient count to each group
+            for group in groups:
+                # Count patients in this group
+                patient_count = self.client.table("study_patients")\
+                    .select("patient_id", count="exact")\
+                    .eq("group_id", group['group_id'])\
+                    .execute()
+                
+                group['patient_count'] = patient_count.count if hasattr(patient_count, 'count') else 0
+                print(f"🔍 [GROUPS] Group '{group['group_name']}' has {group['patient_count']} patients")
+            
+            return groups
         except Exception as e:
-            print(f"❌ Error getting groups: {e}")
+            print(f"❌ [GROUPS] Error getting groups: {e}")
+            import traceback
+            traceback.print_exc()
             return []
     
     # ═══════════════════════════════════════════════════════════════
@@ -600,6 +664,8 @@ class SupabaseManager:
     def get_study_patients(self, study_id: int, group_id: int = None) -> pd.DataFrame:
         """Get all patients in a study"""
         try:
+            print(f"🔍 [PATIENTS] Getting patients for study {study_id}, group {group_id}")
+            
             query = self.client.table("study_patients")\
                 .select("*, patients(*), study_groups(*)")\
                 .eq("study_id", study_id)
@@ -608,25 +674,38 @@ class SupabaseManager:
                 query = query.eq("group_id", group_id)
             
             result = query.execute()
+            print(f"🔍 [PATIENTS] Found {len(result.data)} patient records")
             
             # Flatten the nested structure
             flattened = []
             for row in result.data:
                 patient_data = row.get('patients', {})
                 group_data = row.get('study_groups', {})
+                
+                # Debug first patient
+                if len(flattened) == 0:
+                    print(f"🔍 [PATIENTS] Sample patient data: {patient_data}")
+                
                 flattened.append({
                     'patient_id': patient_data.get('patient_id'),
                     'name': patient_data.get('name'),
                     'age': patient_data.get('age'),
-                    'gender': patient_data.get('gender'),
+                    'gender': patient_data.get('gender'),  # This should come from patients table
                     'group_id': row.get('group_id'),
                     'group_name': group_data.get('group_name') if group_data else None,
                     'added_at': row.get('added_at')
                 })
             
-            return pd.DataFrame(flattened)
+            df = pd.DataFrame(flattened)
+            if not df.empty:
+                print(f"🔍 [PATIENTS] DataFrame columns: {list(df.columns)}")
+                print(f"🔍 [PATIENTS] Sample row: {df.iloc[0].to_dict()}")
+            
+            return df
         except Exception as e:
-            print(f"❌ Error getting study patients: {e}")
+            print(f"❌ [PATIENTS] Error getting study patients: {e}")
+            import traceback
+            traceback.print_exc()
             return pd.DataFrame()
     
     def get_available_parameters(self, study_id: int) -> List[Dict]:
@@ -783,6 +862,76 @@ class SupabaseManager:
             return result.data
         except Exception as e:
             print(f"❌ Error getting analytics: {e}")
+            return []
+    
+    # ═══════════════════════════════════════════════════════════════
+    # STUDY FINDINGS
+    # ═══════════════════════════════════════════════════════════════
+    
+    def save_finding(self, study_id: int, finding_type: str, title: str, content: str) -> int:
+        """Save a study finding (AI insights, manual notes, etc.)"""
+        try:
+            print(f"💾 [DB] Saving finding for study {study_id}: {title}")
+            
+            # For now, store findings in study_analytics table with special type
+            data = {
+                "study_id": study_id,
+                "analysis_type": f"finding_{finding_type}",
+                "parameters": json.dumps([]),
+                "results": json.dumps({
+                    "title": title,
+                    "content": content,
+                    "finding_type": finding_type
+                })
+            }
+            
+            result = self.client.table("study_analytics").insert(data).execute()
+            print(f"✅ [DB] Finding saved with ID: {result.data[0]['analytics_id']}")
+            return result.data[0]["analytics_id"]
+        except Exception as e:
+            print(f"❌ [DB] Error saving finding: {e}")
+            import traceback
+            traceback.print_exc()
+            return None
+    
+    def get_study_findings(self, study_id: int) -> List[Dict]:
+        """Get all findings for a study"""
+        try:
+            print(f"📋 [DB] Getting findings for study {study_id}")
+            
+            # Get all analytics with finding_ prefix
+            result = self.client.table("study_analytics")\
+                .select("*")\
+                .eq("study_id", study_id)\
+                .like("analysis_type", "finding_%")\
+                .order("created_at", desc=True)\
+                .execute()
+            
+            findings = []
+            for item in result.data:
+                # Parse results JSON
+                results = item.get('results', {})
+                if isinstance(results, str):
+                    try:
+                        results = json.loads(results)
+                    except:
+                        results = {}
+                
+                findings.append({
+                    "finding_id": item.get("analytics_id"),
+                    "study_id": study_id,
+                    "finding_type": results.get("finding_type", "unknown"),
+                    "title": results.get("title", "Untitled"),
+                    "content": results.get("content", ""),
+                    "created_at": item.get("created_at")
+                })
+            
+            print(f"✅ [DB] Found {len(findings)} findings")
+            return findings
+        except Exception as e:
+            print(f"❌ [DB] Error getting findings: {e}")
+            import traceback
+            traceback.print_exc()
             return []
     
     # ═══════════════════════════════════════════════════════════════

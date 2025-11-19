@@ -13,6 +13,7 @@ import tempfile
 import os
 from datetime import datetime
 import io
+import json
 import pandas as pd
 import numpy as np
 import sqlite3
@@ -99,6 +100,10 @@ class GroupComparisonRequest(BaseModel):
     group_ids: List[int]
     parameters: List[str]
     test_type: Optional[str] = 'auto'
+
+class AddPatientRequest(BaseModel):
+    patient_code: str
+    group_id: Optional[int] = None
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -253,17 +258,23 @@ async def upload_to_study(study_id: int, file: UploadFile = File(...), group_id:
     import logging
     logger = logging.getLogger(__name__)
     
+    print(f"\n{'='*70}")
+    print(f"📤 [UPLOAD] Starting upload for study {study_id}")
+    print(f"📄 [UPLOAD] File: {file.filename}")
+    print(f"👥 [UPLOAD] Group ID: {group_id}")
+    print(f"{'='*70}\n")
+    
     try:
-        logger.info(f"📤 Upload request for study {study_id}, file: {file.filename}")
         db = get_study_db()
         pipe = get_pipeline()
         
         # Verify study exists
         study = db.get_study(study_id)
         if not study:
+            print(f"❌ [UPLOAD] Study {study_id} not found")
             raise HTTPException(status_code=404, detail="Study not found")
         
-        logger.info(f"✅ Study {study_id} found")
+        print(f"✅ [UPLOAD] Study '{study.get('study_name', study_id)}' found")
         
         # Save uploaded file temporarily
         with tempfile.NamedTemporaryFile(delete=False, suffix=os.path.splitext(file.filename)[1]) as tmp:
@@ -271,7 +282,7 @@ async def upload_to_study(study_id: int, file: UploadFile = File(...), group_id:
             tmp.write(content)
             tmp_path = tmp.name
         
-        logger.info(f"💾 File saved to temp: {tmp_path}")
+        print(f"💾 [UPLOAD] File saved to temp: {tmp_path}")
         
         try:
             # Track file in database
@@ -282,27 +293,32 @@ async def upload_to_study(study_id: int, file: UploadFile = File(...), group_id:
                 file_type=file_type
             )
             
-            logger.info(f"📝 File tracked in DB with ID: {file_id}")
+            print(f"📝 [UPLOAD] File tracked in DB with ID: {file_id}")
             
             # Process with existing pipeline
-            logger.info(f"🔄 Processing document with pipeline...")
+            print(f"🔄 [UPLOAD] Processing document with pipeline...")
             patient_id = pipe.process_single_document(tmp_path, show_dashboard=False)
-            logger.info(f"📊 Processing complete, patient_id: {patient_id}")
+            print(f"📊 [UPLOAD] Processing complete, patient_id: {patient_id}")
             
             # Get patient details (works with both SQLite and Supabase)
             if patient_id:
+                print(f"👤 [UPLOAD] Getting patient details for ID: {patient_id}")
                 patient = db.get_patient(patient_id) if hasattr(db, 'get_patient') else None
                 
                 if isinstance(patient, dict):
                     patient_name = patient.get('name')
+                    print(f"👤 [UPLOAD] Patient name (dict): {patient_name}")
                 elif patient:
                     patient_name = patient[1]  # SQLite tuple
+                    print(f"👤 [UPLOAD] Patient name (tuple): {patient_name}")
                 else:
                     patient_name = None
+                    print(f"⚠️ [UPLOAD] No patient data found")
                 
                 # Get parameter count
                 params_df = db.get_patient_parameters(patient_id) if hasattr(db, 'get_patient_parameters') else pd.DataFrame()
                 param_count = len(params_df) if not params_df.empty else 0
+                print(f"📊 [UPLOAD] Parameter count: {param_count}")
                 
                 result = {
                     'success': True,
@@ -311,34 +327,44 @@ async def upload_to_study(study_id: int, file: UploadFile = File(...), group_id:
                     'parameter_count': param_count
                 }
             else:
+                print(f"❌ [UPLOAD] No patient_id returned from processing")
                 result = {
                     'success': False,
                     'error': 'Failed to process document'
                 }
             
-            logger.info(f"📊 Result: {result}")
+            print(f"📊 [UPLOAD] Result: {result}")
             
             if result.get('success'):
                 # Mark file as processed
+                print(f"✅ [UPLOAD] Marking file as processed...")
                 db.mark_file_processed(file_id)
                 
                 # Add patient to study
                 patient_id = result.get('patient_id')
                 if patient_id:
-                    db.add_patient_to_study(study_id, patient_id, group_id)
-                    logger.info(f"👤 Patient {patient_id} added to study")
+                    print(f"👥 [UPLOAD] Adding patient {patient_id} to study {study_id}...")
+                    success = db.add_patient_to_study(study_id, patient_id, group_id)
+                    print(f"� [UPLOAD] Add patient result: {success}")
                 
-                return {
+                response = {
                     "success": True,
                     "file_id": file_id,
-                    "patient_id": patient_id,
+                    "patient_id": int(patient_id) if patient_id else None,
                     "patient_name": result.get('patient_name'),
                     "parameter_count": result.get('parameter_count', 0),
                     "message": "Document processed successfully"
                 }
+                print(f"\n{'='*70}")
+                print(f"✅ [UPLOAD] SUCCESS! Returning response:")
+                print(f"   Patient ID: {response['patient_id']}")
+                print(f"   Patient Name: {response['patient_name']}")
+                print(f"   Parameters: {response['parameter_count']}")
+                print(f"{'='*70}\n")
+                return response
             else:
                 error_msg = result.get('error', 'Processing failed')
-                logger.error(f"❌ Processing failed: {error_msg}")
+                print(f"❌ [UPLOAD] Processing failed: {error_msg}")
                 return {
                     "success": False,
                     "error": error_msg
@@ -348,13 +374,18 @@ async def upload_to_study(study_id: int, file: UploadFile = File(...), group_id:
             # Clean up temp file
             if os.path.exists(tmp_path):
                 os.remove(tmp_path)
-                logger.info(f"🗑️ Temp file cleaned up")
+                print(f"🗑️ [UPLOAD] Temp file cleaned up")
     
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"❌ Upload error: {str(e)}")
-        logger.error(traceback.format_exc())
+        print(f"\n{'='*70}")
+        print(f"❌ [UPLOAD] EXCEPTION OCCURRED:")
+        print(f"   Error: {str(e)}")
+        print(f"   Type: {type(e).__name__}")
+        print(f"{'='*70}")
+        print(traceback.format_exc())
+        print(f"{'='*70}\n")
         raise HTTPException(status_code=500, detail=f"Upload failed: {str(e)}")
 
 
@@ -776,12 +807,79 @@ async def get_study_patients(study_id: int, group_id: Optional[int] = None):
         raise HTTPException(status_code=500, detail=f"Error: {str(e)}")
 
 
+@router.post("/{study_id}/patients/add")
+async def add_patient_to_study_by_code(study_id: int, request: AddPatientRequest):
+    """Add existing patient to study by patient code (e.g., P026)"""
+    try:
+        print(f"\n{'='*70}")
+        print(f"👥 [ADD-PATIENT] Adding patient to study {study_id}")
+        print(f"🔖 [ADD-PATIENT] Patient code: {request.patient_code}")
+        print(f"👥 [ADD-PATIENT] Group ID: {request.group_id}")
+        print(f"{'='*70}\n")
+        
+        db = get_study_db()
+        
+        # Look up patient by code
+        print(f"🔍 [ADD-PATIENT] Looking up patient by code...")
+        patient = db.get_patient_by_code(request.patient_code) if hasattr(db, 'get_patient_by_code') else None
+        
+        if not patient:
+            print(f"❌ [ADD-PATIENT] Patient with code '{request.patient_code}' not found")
+            raise HTTPException(status_code=404, detail=f"Patient with code '{request.patient_code}' not found")
+        
+        patient_id = patient.get('patient_id') if isinstance(patient, dict) else patient[0]
+        patient_name = patient.get('name') if isinstance(patient, dict) else patient[1]
+        print(f"✅ [ADD-PATIENT] Found patient: {patient_name} (ID: {patient_id})")
+        
+        # Check if already in study
+        existing = db.client.table("study_patients")\
+            .select("*")\
+            .eq("study_id", study_id)\
+            .eq("patient_id", patient_id)\
+            .execute()
+        
+        if existing.data:
+            print(f"⚠️ [ADD-PATIENT] Patient already in study")
+            return {
+                "success": False,
+                "patient_id": patient_id,
+                "message": "Patient is already in this study"
+            }
+        
+        # Add to study
+        print(f"👥 [ADD-PATIENT] Adding patient {patient_id} to study {study_id}...")
+        success = db.add_patient_to_study(study_id, patient_id, request.group_id)
+        print(f"✅ [ADD-PATIENT] Result: {success}")
+        
+        return {
+            "success": success,
+            "patient_id": patient_id,
+            "patient_name": patient_name,
+            "message": "Patient added to study successfully" if success else "Failed to add patient"
+        }
+    
+    except HTTPException:
+        raise
+    except Exception as e:
+        print(f"❌ [ADD-PATIENT] Error: {str(e)}")
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=f"Failed to add patient to study: {str(e)}")
+
+
 @router.post("/{study_id}/patients/{patient_id}/add")
 async def add_patient_to_study(study_id: int, patient_id: int, group_id: Optional[int] = None):
-    """Add existing patient to study"""
+    """Add existing patient to study by patient ID"""
     try:
+        print(f"\n{'='*70}")
+        print(f"👥 [ADD-PATIENT] Adding patient {patient_id} to study {study_id}")
+        print(f"👥 [ADD-PATIENT] Group ID: {group_id}")
+        print(f"{'='*70}\n")
+        
         db = get_study_db()
         success = db.add_patient_to_study(study_id, patient_id, group_id)
+        
+        print(f"✅ [ADD-PATIENT] Result: {success}")
         
         return {
             "success": success,
@@ -789,7 +887,7 @@ async def add_patient_to_study(study_id: int, patient_id: int, group_id: Optiona
         }
     
     except Exception as e:
-        print(f"[API ERROR] {str(e)}")
+        print(f"❌ [ADD-PATIENT] Error: {str(e)}")
         import traceback
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=f"Failed to add patient to study: {str(e)}")
@@ -1023,27 +1121,53 @@ async def run_full_analysis_endpoint(study_id: int, request: AnalyticsRequest):
 async def get_study_findings(study_id: int):
     """Get AI-generated findings for a study"""
     try:
+        print(f"\n{'='*70}")
+        print(f"🔍 [FINDINGS] Getting findings for study {study_id}")
+        print(f"{'='*70}\n")
+        
         db = get_study_db()
         analytics = get_analytics()
         
         # Get cached analytics
+        print(f"📊 [FINDINGS] Fetching cached analytics...")
         cached_analytics = db.get_analytics(study_id)
+        print(f"📊 [FINDINGS] Found {len(cached_analytics)} analytics results")
         
         if not cached_analytics:
+            print(f"⚠️ [FINDINGS] No analytics available")
             return {
                 "message": "No analytics available. Please run analysis first.",
                 "findings": []
             }
         
+        # Debug: Print first analytics result structure
+        if cached_analytics:
+            print(f"🔍 [FINDINGS] Sample analytics keys: {list(cached_analytics[0].keys())}")
+        
         # Combine all analytics results
         combined_results = {}
-        for analytics_result in cached_analytics:
-            combined_results[analytics_result['analytics_type']] = analytics_result['results']
+        for i, analytics_result in enumerate(cached_analytics):
+            # Handle both 'analytics_type' and 'analysis_type' (schema uses analysis_type)
+            analysis_type = analytics_result.get('analytics_type') or analytics_result.get('analysis_type', 'unknown')
+            print(f"📊 [FINDINGS] Analytics {i+1}: type={analysis_type}")
+            
+            # Parse results if it's a JSON string
+            results = analytics_result.get('results', {})
+            if isinstance(results, str):
+                try:
+                    results = json.loads(results)
+                except:
+                    pass
+            
+            combined_results[analysis_type] = results
         
         # Generate insights
+        print(f"🤖 [FINDINGS] Generating AI insights...")
         insights = analytics.generate_insights(study_id, combined_results)
+        print(f"✅ [FINDINGS] Insights generated: {len(insights)} characters")
         
         # Save finding
+        print(f"💾 [FINDINGS] Saving finding to database...")
         db.save_finding(
             study_id=study_id,
             finding_type='ai_generated',
@@ -1052,7 +1176,13 @@ async def get_study_findings(study_id: int):
         )
         
         # Get all findings
+        print(f"📋 [FINDINGS] Fetching all findings...")
         findings = db.get_study_findings(study_id)
+        print(f"📋 [FINDINGS] Total findings: {len(findings)}")
+        
+        print(f"\n{'='*70}")
+        print(f"✅ [FINDINGS] Success!")
+        print(f"{'='*70}\n")
         
         return {
             "findings": findings,
@@ -1060,9 +1190,12 @@ async def get_study_findings(study_id: int):
         }
     
     except Exception as e:
-        print(f"[API ERROR] {str(e)}")
+        print(f"\n{'='*70}")
+        print(f"❌ [FINDINGS] ERROR: {str(e)}")
+        print(f"{'='*70}")
         import traceback
         traceback.print_exc()
+        print(f"{'='*70}\n")
         raise HTTPException(status_code=500, detail=f"Failed to retrieve findings: {str(e)}")
 
 
@@ -1170,6 +1303,56 @@ async def get_study_stats(study_id: int):
 # EXPORT ENDPOINTS
 # ═══════════════════════════════════════════════════════════════
 
+@router.get("/{study_id}/export/preview")
+async def preview_export_data(study_id: int):
+    """Preview export data before downloading"""
+    try:
+        print(f"👁️ [EXPORT] Previewing export data for study {study_id}...")
+        db = get_study_db()
+
+        study = db.get_study(study_id)
+        if not study:
+            raise HTTPException(status_code=404, detail="Study not found")
+
+        # Get all data
+        patients_df = db.get_study_patients(study_id)
+        groups = db.get_study_groups(study_id)
+        available_params = db.get_available_parameters(study_id)
+        files = db.get_study_files(study_id)
+
+        # Convert to preview format (first 10 rows of each)
+        preview = {
+            "study": study,
+            "patients": {
+                "total": len(patients_df),
+                "preview": patients_df.head(10).to_dict('records') if not patients_df.empty else [],
+                "columns": list(patients_df.columns) if not patients_df.empty else []
+            },
+            "groups": {
+                "total": len(groups),
+                "preview": groups[:10] if groups else [],
+            },
+            "parameters": {
+                "total": len(available_params),
+                "preview": available_params[:10] if available_params else [],
+            },
+            "files": {
+                "total": len(files),
+                "preview": files[:10] if files else [],
+            }
+        }
+
+        print(f"✅ [EXPORT] Preview generated: {len(patients_df)} patients, {len(groups)} groups")
+        return preview
+    except HTTPException:
+        raise
+    except Exception as e:
+        print(f"[API ERROR] {str(e)}")
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=f"Failed to preview export data: {str(e)}")
+
+
 @router.get("/{study_id}/export/json")
 async def export_study_json(study_id: int):
     """Export study data as structured JSON"""
@@ -1211,6 +1394,7 @@ async def export_study_json(study_id: int):
 async def export_study_excel(study_id: int):
     """Export study data as an Excel workbook with multiple sheets"""
     try:
+        print(f"📊 [EXPORT] Exporting study {study_id} to Excel...")
         db = get_study_db()
 
         study = db.get_study(study_id)
@@ -1232,7 +1416,7 @@ async def export_study_excel(study_id: int):
 
         # Write to in-memory BytesIO
         output = io.BytesIO()
-        with pd.ExcelWriter(output) as writer:
+        with pd.ExcelWriter(output, engine='openpyxl') as writer:
             meta_df = pd.DataFrame([study])
             meta_df.to_excel(writer, index=False, sheet_name='Study')
             (patients_df if not patients_df.empty else pd.DataFrame()).to_excel(writer, index=False, sheet_name='Patients')
@@ -1240,10 +1424,17 @@ async def export_study_excel(study_id: int):
             (avail_df if not avail_df.empty else pd.DataFrame()).to_excel(writer, index=False, sheet_name='AvailableParameters')
             (selected_df if not selected_df.empty else pd.DataFrame()).to_excel(writer, index=False, sheet_name='SelectedParameters')
             (files_df if not files_df.empty else pd.DataFrame()).to_excel(writer, index=False, sheet_name='Files')
+        
         output.seek(0)
-
         filename = f"study_{study_id}_export.xlsx"
-        return FileResponse(output, media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', filename=filename)
+        
+        print(f"✅ [EXPORT] Excel file generated: {filename}")
+        
+        return StreamingResponse(
+            output,
+            media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            headers={'Content-Disposition': f'attachment; filename="{filename}"'}
+        )
     except HTTPException:
         raise
     except Exception as e:
@@ -1257,19 +1448,25 @@ async def export_study_excel(study_id: int):
 async def export_study_csv(study_id: int):
     """Export study patients as CSV"""
     try:
+        print(f" [EXPORT] Exporting study {study_id} to CSV...")
         db = get_study_db()
 
-        study = db.get_study(study_id)
-        if not study:
-            raise HTTPException(status_code=404, detail="Study not found")
-
         patients_df = db.get_study_patients(study_id)
-        csv_bytes = (patients_df if not patients_df.empty else pd.DataFrame()).to_csv(index=False).encode('utf-8')
-        output = io.BytesIO(csv_bytes)
-        output.seek(0)
+        if patients_df.empty:
+            raise HTTPException(status_code=404, detail="No patients found")
 
+        output = io.StringIO()
+        patients_df.to_csv(output, index=False)
+        output.seek(0)
+        
         filename = f"study_{study_id}_patients.csv"
-        return FileResponse(output, media_type='text/csv', filename=filename)
+        print(f" [EXPORT] CSV file generated: {filename}")
+
+        return StreamingResponse(
+            iter([output.getvalue()]),
+            media_type="text/csv",
+            headers={"Content-Disposition": f"attachment; filename={filename}"}
+        )
     except HTTPException:
         raise
     except Exception as e:

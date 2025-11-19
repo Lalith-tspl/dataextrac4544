@@ -612,14 +612,29 @@ class StudyAnalytics:
     def _build_insights_prompt(self, study_id: int, analytics_results: Dict) -> str:
         """Build prompt for AI insights generation"""
         
-        # Get study info
-        conn = self.db.get_connection()
-        cursor = conn.cursor()
-        cursor.execute("SELECT study_name, disease_type, description FROM studies WHERE study_id = ?", (study_id,))
-        study_info = cursor.fetchone()
-        
-        study_name = study_info[0] if study_info else "Unknown Study"
-        disease_type = study_info[1] if study_info and study_info[1] else "Not specified"
+        # Get study info - handle both SQLite and Supabase
+        try:
+            if hasattr(self.db, 'get_connection'):
+                # SQLite
+                conn = self.db.get_connection()
+                cursor = conn.cursor()
+                cursor.execute("SELECT study_name, disease_type, description FROM studies WHERE study_id = ?", (study_id,))
+                study_info = cursor.fetchone()
+                study_name = study_info[0] if study_info else "Unknown Study"
+                disease_type = study_info[1] if study_info and study_info[1] else "Not specified"
+            else:
+                # Supabase
+                result = self.db.client.table("studies").select("study_name, disease_type, description").eq("study_id", study_id).execute()
+                if result.data:
+                    study_name = result.data[0].get('study_name', 'Unknown Study')
+                    disease_type = result.data[0].get('disease_type', 'Not specified')
+                else:
+                    study_name = "Unknown Study"
+                    disease_type = "Not specified"
+        except Exception as e:
+            print(f"⚠️ [INSIGHTS] Error getting study info: {e}")
+            study_name = "Unknown Study"
+            disease_type = "Not specified"
         
         prompt = f"""You are a medical data analyst. Analyze the following study results and generate key insights.
 

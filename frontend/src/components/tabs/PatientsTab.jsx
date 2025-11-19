@@ -46,24 +46,37 @@ const PatientsTab = ({ studyId, onPatientClick }) => {
 
   const addExistingPatient = async () => {
     if (!existingPatientId.trim()) {
-      alert('Enter a patient ID');
+      alert('Enter a patient code (e.g., P026)');
       return;
     }
     setAdding(true);
     try {
-      const url = selectedGroupId ? `/api/studies/${studyId}/patients/${existingPatientId}/add?group_id=${selectedGroupId}` : `/api/studies/${studyId}/patients/${existingPatientId}/add`;
-      const response = await fetch(url, { method: 'POST' });
+      // Use new endpoint that accepts patient_code in request body
+      const response = await fetch(`/api/studies/${studyId}/patients/add`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          patient_code: existingPatientId.trim(),
+          group_id: selectedGroupId || null
+        })
+      });
+      
       const result = await response.json();
-      if (result && result.success) {
+      
+      if (response.ok && result.success) {
+        alert(`Patient ${result.patient_name} added successfully!`);
         await fetchPatients();
         setShowAddModal(false);
         setExistingPatientId('');
         setSelectedGroupId('');
       } else {
-        alert((result && result.message) || 'Failed to add patient');
+        alert(result.message || result.detail || 'Failed to add patient');
       }
     } catch (err) {
-      alert('Error adding patient');
+      console.error('Error adding patient:', err);
+      alert('Error adding patient: ' + err.message);
     } finally {
       setAdding(false);
     }
@@ -166,7 +179,7 @@ const PatientsTab = ({ studyId, onPatientClick }) => {
                     type="text"
                     value={existingPatientId}
                     onChange={(e) => setExistingPatientId(e.target.value)}
-                    placeholder="e.g., 101"
+                    placeholder="P026 or 26"
                     className="flex-1 px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                   />
                   <select
