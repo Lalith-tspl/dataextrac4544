@@ -3,7 +3,7 @@ REST API Routes for Node.js Frontend Integration
 Provides endpoints for patient management, document processing, and data export
 """
 
-from fastapi import APIRouter, File, UploadFile, HTTPException, BackgroundTasks
+from fastapi import APIRouter, File, UploadFile, HTTPException, BackgroundTasks, Form
 from fastapi.responses import StreamingResponse, FileResponse
 from pydantic import BaseModel
 from typing import List, Dict, Any, Optional
@@ -222,22 +222,27 @@ async def get_all_patients():
 
 
 @router.get("/patients/{patient_id}")
-async def get_patient_details(patient_id: int):
+async def get_patient_details(patient_id: str):
     """Get detailed information for a specific patient"""
+    try:
+        pid = int(patient_id[1:]) if patient_id.upper().startswith('P') else int(patient_id)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Invalid patient ID")
+
     pipe = get_pipeline()
     
-    patient = pipe.db.get_patient(patient_id)
+    patient = pipe.db.get_patient(pid)
     
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found")
     
-    tests = pipe.db.get_patient_tests(patient_id)
+    tests = pipe.db.get_patient_tests(pid)
     
     # Try to get parameters
     try:
-        params_long = pipe.db.get_patient_parameters_long(patient_id)
+        params_long = pipe.db.get_patient_parameters_long(pid)
     except AttributeError:
-        params_long = pipe.db.get_patient_parameters(patient_id)
+        params_long = pipe.db.get_patient_parameters(pid)
     
     # Handle patient data (dict from Supabase or tuple from SQLite)
     if isinstance(patient, dict):
@@ -259,6 +264,13 @@ async def get_patient_details(patient_id: int):
             "created_at": patient[5],
         }
     
+    # Sanitize DataFrames before conversion
+    if not tests.empty:
+        tests = sanitize_dataframe_for_json(tests)
+    
+    if not params_long.empty:
+        params_long = sanitize_dataframe_for_json(params_long)
+    
     patient_data["tests"] = tests.to_dict('records') if not tests.empty else []
     patient_data["parameters"] = params_long.to_dict('records') if not params_long.empty else []
     
@@ -266,22 +278,35 @@ async def get_patient_details(patient_id: int):
 
 
 @router.get("/patients/{patient_id}/tests")
-async def get_patient_tests(patient_id: int):
+async def get_patient_tests(patient_id: str):
     """Get all tests for a patient"""
+    try:
+        pid = int(patient_id[1:]) if patient_id.upper().startswith('P') else int(patient_id)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Invalid patient ID")
+
     pipe = get_pipeline()
-    tests = pipe.db.get_patient_tests(patient_id)
+    tests = pipe.db.get_patient_tests(pid)
     
     if tests.empty:
         return []
+    
+    # Sanitize NaN/Inf values
+    tests = sanitize_dataframe_for_json(tests)
     
     return tests.to_dict('records')
 
 
 @router.get("/patients/{patient_id}/parameters")
-async def get_patient_parameters(patient_id: int):
+async def get_patient_parameters(patient_id: str):
     """Get all parameters for a patient (long format)"""
+    try:
+        pid = int(patient_id[1:]) if patient_id.upper().startswith('P') else int(patient_id)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Invalid patient ID")
+
     pipe = get_pipeline()
-    params = pipe.db.get_patient_parameters_long(patient_id)
+    params = pipe.db.get_patient_parameters_long(pid)
     
     if params.empty:
         return []
@@ -292,10 +317,15 @@ async def get_patient_parameters(patient_id: int):
 
 
 @router.get("/patients/{patient_id}/chart-data")
-async def get_patient_chart_data(patient_id: int):
+async def get_patient_chart_data(patient_id: str):
     """Get formatted data for charts"""
+    try:
+        pid = int(patient_id[1:]) if patient_id.upper().startswith('P') else int(patient_id)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Invalid patient ID")
+
     pipe = get_pipeline()
-    params_long = pipe.db.get_patient_parameters_long(patient_id)
+    params_long = pipe.db.get_patient_parameters_long(pid)
     
     if params_long.empty:
         return {"data": [], "parameters": []}
@@ -335,9 +365,20 @@ async def get_patient_chart_data(patient_id: int):
 # ============================================
 
 @router.post("/process-document")
-async def process_document(file: UploadFile = File(...)):
+async def process_document(
+    file: UploadFile = File(...),
+    patient_id: Optional[str] = Form(None)
+):
     """Process a single medical document"""
     pipe = get_pipeline()
+    
+    # Convert patient_id to int if provided and not empty
+    parsed_patient_id = None
+    if patient_id and patient_id.strip():
+        try:
+            parsed_patient_id = int(patient_id)
+        except ValueError:
+            pass
     
     # Save uploaded file temporarily
     with tempfile.NamedTemporaryFile(delete=False, suffix=os.path.splitext(file.filename)[1]) as tmp_file:
@@ -347,22 +388,31 @@ async def process_document(file: UploadFile = File(...)):
     
     try:
         # Process document
-        patient_id = pipe.process_single_document(tmp_path, show_dashboard=False)
+        processed_patient_id = pipe.process_single_document(
+            tmp_path, 
+            show_dashboard=False,
+            patient_id=parsed_patient_id
+        )
         
-        if not patient_id:
+        if not processed_patient_id:
             raise HTTPException(status_code=500, detail="Failed to process document")
         
         # Get extracted data (works with both SQLite and Supabase)
-        patient = pipe.db.get_patient(patient_id)
+        patient = pipe.db.get_patient(processed_patient_id)
         
-        tests = pipe.db.get_patient_tests(patient_id)
+        tests = pipe.db.get_patient_tests(processed_patient_id)
+        
+        # Ensure sorted by date (ascending) so iloc[-1] is the latest
+        if not tests.empty and 'test_date' in tests.columns:
+            tests['test_date'] = pd.to_datetime(tests['test_date'])
+            tests = tests.sort_values('test_date')
         
         # Get parameters (try long format first, fallback to regular)
         try:
-            params = pipe.db.get_patient_parameters_long(patient_id)
+            params = pipe.db.get_patient_parameters_long(processed_patient_id)
         except AttributeError:
             # Supabase doesn't have get_patient_parameters_long, use get_patient_parameters
-            params = pipe.db.get_patient_parameters(patient_id)
+            params = pipe.db.get_patient_parameters(processed_patient_id)
         
         latest_test = tests.iloc[-1] if not tests.empty else None
         
@@ -406,7 +456,7 @@ async def process_document(file: UploadFile = File(...)):
         
         response_data = {
             "success": True,
-            "patient_id": patient_id,
+            "patient_id": processed_patient_id,
             "patient_name": str(patient_name),
             "patient_age": patient_age,
             "patient_gender": str(patient_gender),
@@ -525,12 +575,17 @@ async def export_excel():
 
 
 @router.get("/export/patient/{patient_id}/excel")
-async def export_patient_excel(patient_id: int):
+async def export_patient_excel(patient_id: str):
     """Export single patient data to Excel"""
+    try:
+        pid = int(patient_id[1:]) if patient_id.upper().startswith('P') else int(patient_id)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Invalid patient ID")
+
     pipe = get_pipeline()
     
     # Get patient data
-    patient = pipe.db.get_patient(patient_id)
+    patient = pipe.db.get_patient(pid)
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found")
     
@@ -559,12 +614,12 @@ async def export_patient_excel(patient_id: int):
         patient_df.to_excel(writer, sheet_name='Patient Info', index=False)
         
         # Tests
-        tests = pipe.db.get_patient_tests(patient_id)
+        tests = pipe.db.get_patient_tests(pid)
         if not tests.empty:
             tests.to_excel(writer, sheet_name='Tests', index=False)
         
         # Parameters
-        params = pipe.db.get_patient_parameters_long(patient_id)
+        params = pipe.db.get_patient_parameters_long(pid)
         if not params.empty:
             params.to_excel(writer, sheet_name='Parameters', index=False)
     
@@ -578,13 +633,18 @@ async def export_patient_excel(patient_id: int):
 
 
 @router.get("/export/patient/{patient_id}/markdown")
-async def export_patient_markdown(patient_id: int):
+async def export_patient_markdown(patient_id: str):
     """Export patient's latest document markdown"""
+    try:
+        pid = int(patient_id[1:]) if patient_id.upper().startswith('P') else int(patient_id)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Invalid patient ID")
+
     pipe = get_pipeline()
     
     # Try Supabase method first
     try:
-        doc = pipe.db.get_latest_patient_document(patient_id)
+        doc = pipe.db.get_latest_patient_document(pid)
         if not doc:
             raise HTTPException(status_code=404, detail="No markdown found for this patient")
         markdown_content = doc.get('markdown_content') or doc.get('processed_text')
@@ -594,7 +654,7 @@ async def export_patient_markdown(patient_id: int):
         conn = pipe.db.get_connection()
         row = conn.execute(
             "SELECT processed_text, file_name FROM documents WHERE patient_id = ? ORDER BY uploaded_at DESC LIMIT 1",
-            (patient_id,)
+            (pid,)
         ).fetchone()
         
         if not row or not row[0]:
@@ -642,6 +702,79 @@ async def get_population_analytics():
         "total_patients": len(patients),
         "total_tests": len(tests)
     }
+
+
+
+
+# ============================================
+# DELETE ENDPOINTS
+# ============================================
+
+@router.delete("/patients/{patient_id}")
+async def delete_patient(patient_id: str):
+    """Delete a patient and all associated tests"""
+    pipe = get_pipeline()
+    
+    try:
+        # Handle "P001" format
+        if patient_id.lower().startswith('p'):
+            parsed_id = int(patient_id[1:])
+        else:
+            parsed_id = int(patient_id)
+            
+        # Delete all tests for this patient
+        if USE_SUPABASE:
+            # 1. Get all test_ids for this patient
+            response = pipe.db.client.table('blood_tests').select('test_id').eq('patient_id', parsed_id).execute()
+            test_ids = [record['test_id'] for record in response.data]
+            
+            # 2. Delete parameters for these tests
+            if test_ids:
+                pipe.db.client.table('test_parameters').delete().in_('test_id', test_ids).execute()
+            
+            # 3. Delete the tests
+            pipe.db.client.table('blood_tests').delete().eq('patient_id', parsed_id).execute()
+            
+            # 4. Delete the patient
+            pipe.db.client.table('patients').delete().eq('patient_id', parsed_id).execute()
+        else:
+            conn = pipe.db.get_connection()
+            # SQLite handles cascading deletes if configured, but we'll be explicit
+            conn.execute("DELETE FROM test_parameters WHERE test_id IN (SELECT test_id FROM blood_tests WHERE patient_id = ?)", (parsed_id,))
+            conn.execute("DELETE FROM blood_tests WHERE patient_id = ?", (parsed_id,))
+            conn.execute("DELETE FROM patients WHERE patient_id = ?", (parsed_id,))
+            conn.commit()
+        
+        return {"success": True, "message": f"Patient {parsed_id} deleted successfully"}
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Invalid patient ID format")
+    except Exception as e:
+        print(f"❌ Delete failed: {str(e)}")  # Log the error
+        raise HTTPException(status_code=500, detail=f"Failed to delete patient: {str(e)}")
+
+
+@router.delete("/tests/{test_id}")
+async def delete_test(test_id: str):
+    """Delete a specific test and its parameters"""
+    pipe = get_pipeline()
+    
+    try:
+        parsed_id = int(test_id)
+        
+        if USE_SUPABASE:
+            pipe.db.client.table('test_parameters').delete().eq('test_id', parsed_id).execute()
+            pipe.db.client.table('blood_tests').delete().eq('test_id', parsed_id).execute()
+        else:
+            conn = pipe.db.get_connection()
+            conn.execute("DELETE FROM test_parameters WHERE test_id = ?", (parsed_id,))
+            conn.execute("DELETE FROM blood_tests WHERE test_id = ?", (parsed_id,))
+            conn.commit()
+        
+        return {"success": True, "message": f"Test {parsed_id} deleted successfully"}
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Invalid test ID format")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to delete test: {str(e)}")
 
 
 @router.get("/health")

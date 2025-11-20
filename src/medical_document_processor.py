@@ -175,8 +175,30 @@ class MedicalDatabase:
         self.conn.commit()
         print(f"✅ Database initialized: {self.db_path}")
     
+    def find_patient(self, name: str, age: int, gender: str) -> Optional[int]:
+        """Find existing patient by demographics"""
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        
+        # Normalize name for comparison
+        name = name.strip()
+        
+        cursor.execute("""
+            SELECT patient_id FROM patients 
+            WHERE name LIKE ? AND (age = ? OR age IS NULL) AND gender = ?
+        """, (f"%{name}%", age, gender))
+        
+        result = cursor.fetchone()
+        return result[0] if result else None
+
     def insert_patient(self, name: str, age: int, gender: str, contact: str = "") -> int:
-        """Insert new patient"""
+        """Insert new patient or return existing if matches"""
+        # Check for existing patient first
+        existing_id = self.find_patient(name, age, gender)
+        if existing_id:
+            print(f"✅ Found existing patient: {name} (ID: {existing_id})")
+            return existing_id
+            
         conn = self.get_connection()
         cursor = conn.cursor()
         cursor.execute("""
@@ -532,6 +554,7 @@ class MedicalDataExtractor:
     """Extract structured medical data using Gemini AI"""
     
     def __init__(self, api_key: str):
+        genai.configure(api_key=api_key)
         # Use gemini-2.5-flash (latest stable model with higher quota)
         self.model = genai.GenerativeModel('gemini-2.5-flash')
         print("✅ Gemini AI ready for extraction!")
@@ -577,15 +600,16 @@ Extract the following information and return as JSON:
         {{
             "parameter_name": "exact name from document",
             "normalized_name": "standardized lowercase name with underscores",
-            "value": numeric value only,
-            "value_text": "original text value if not numeric",
+            "value": numeric value only (null if text),
+            "value_text": "original text value (e.g. 'Normal', 'Positive', 'Absent', '12.5')",
             "unit": "unit of measurement",
             "ref_min": minimum reference value (number),
             "ref_max": maximum reference value (number),
-            "category": "Hematology/Metabolic/Liver/Kidney/Lipid/Other",
+            "category": "Hematology/Kidney Function/Liver Function/Thyroid/Metabolic/Lipid Profile/Other",
             "raw_name": "original parameter name from document"
         }}
     ],
+    "test_date": "YYYY-MM-DD (date of report/collection)",
     "abnormal_values": ["list of any abnormal findings"],
     "recommendations": ["list of recommendations if any"]
 }}
@@ -593,16 +617,26 @@ Extract the following information and return as JSON:
 CRITICAL INSTRUCTIONS:
 1. Extract EVERY single test parameter you find - don't skip any
 2. For each parameter, extract: name, value, unit, reference range
-3. Categorize parameters (Hematology, Metabolic, Liver Function, Kidney Function, Lipid Profile, etc.)
-4. Extract numeric values only (remove units from value field)
-5. Keep units in separate "unit" field
-6. Use null for missing values
-7. Be thorough and accurate
-8. Return valid JSON only
+3. Categorize parameters using ONLY these categories:
+   - "Hematology" (Hemoglobin, RBC, WBC, Platelets, Hematocrit, MCV, MCH, MCHC, Peripheral Smear, etc.)
+   - "Kidney Function" (Creatinine, Urea, BUN, eGFR, Uric Acid, etc.)
+   - "Liver Function" (ALT, AST, ALP, Bilirubin, GGT, Albumin, etc.)
+   - "Thyroid" (TSH, T3, T4, Free T3, Free T4, etc.)
+   - "Metabolic" (Glucose, HbA1c, Fasting Sugar, Random Sugar, etc.)
+   - "Lipid Profile" (Cholesterol, Triglycerides, HDL, LDL, VLDL, etc.)
+   - "Other" (for anything that doesn't fit above categories)
+4. Extract numeric values into "value" field. If result is TEXT (e.g. "Normal", "Absent"), set "value" to null.
+5. ALWAYS put the original result string into "value_text" (whether it's a number or text).
+6. Extract the "Report Date", "Collection Date", or "Date" as "test_date".
+7. Keep units in separate "unit" field
+8. Use null for missing values
+9. Be thorough and accurate
+10. Return valid JSON only
 
 EXAMPLE of what to extract:
-- Hemoglobin: 13.5 g/dL (ref: 12-16) → {{"parameter_name": "Hemoglobin", "normalized_name": "hemoglobin", "value": 13.5, "unit": "g/dL", "ref_min": 12, "ref_max": 16, "category": "Hematology"}}
-- WBC Count: 7500 cells/μL → {{"parameter_name": "WBC Count", "normalized_name": "wbc_count", "value": 7500, "unit": "cells/μL", "category": "Hematology"}}
+- Hemoglobin: 13.5 g/dL (ref: 12-16) → {{"parameter_name": "Hemoglobin", "normalized_name": "hemoglobin", "value": 13.5, "value_text": "13.5", "unit": "g/dL", "ref_min": 12, "ref_max": 16, "category": "Hematology"}}
+- RBCs (Peripheral Smear): Normal → {{"parameter_name": "RBCs", "normalized_name": "rbcs", "value": null, "value_text": "Normal", "unit": null, "category": "Hematology"}}
+- Creatinine: 1.0 mg/dL (ref: 0.6-1.2) → {{"parameter_name": "Creatinine", "normalized_name": "creatinine", "value": 1.0, "value_text": "1.0", "unit": "mg/dL", "ref_min": 0.6, "ref_max": 1.2, "category": "Kidney Function"}}
 """
         
         try:
@@ -966,68 +1000,42 @@ Total Tests: {len(tests_df)}
         print(f"\n✅ Population analysis complete!")
     
     @staticmethod
-    def generate_medical_summary(patient_data: Dict[str, Any], blood_test_data: Dict[str, Any]) -> str:
-        """
-        Generate a brief medical summary report
+    def generate_medical_summary(patient_data: Dict, blood_test_data: Dict, all_parameters: List[Dict] = None) -> str:
+        """Generate a comprehensive medical summary report"""
         
-        Args:
-            patient_data: Patient information
-            blood_test_data: Blood test results
-            
-        Returns:
-            Formatted summary text
-        """
-        # Reference ranges
-        reference_ranges = {
-            'hemoglobin': {'min': 12.0, 'max': 17.5, 'unit': 'g/dL'},
-            'wbc_count': {'min': 4.0, 'max': 11.0, 'unit': '×10³/μL'},
-            'rbc_count': {'min': 4.0, 'max': 5.5, 'unit': '×10⁶/μL'},
-            'platelet_count': {'min': 150, 'max': 400, 'unit': '×10³/μL'},
-            'glucose': {'min': 70, 'max': 100, 'unit': 'mg/dL'},
-            'cholesterol': {'min': 0, 'max': 200, 'unit': 'mg/dL'},
-            'triglycerides': {'min': 0, 'max': 150, 'unit': 'mg/dL'},
-            'hdl': {'min': 60, 'max': 999, 'unit': 'mg/dL'},
-            'ldl': {'min': 0, 'max': 100, 'unit': 'mg/dL'},
-            'creatinine': {'min': 0.6, 'max': 1.2, 'unit': 'mg/dL'},
-            'alt_sgpt': {'min': 7, 'max': 56, 'unit': 'U/L'},
-            'ast_sgot': {'min': 10, 'max': 40, 'unit': 'U/L'},
-        }
-        
-        # Categorize results
+        # Analyze parameters
         normal_params = []
         abnormal_high = []
         abnormal_low = []
         critical_params = []
         
-        for param, value in blood_test_data.items():
-            # Extract numeric value if it's a dict
-            if isinstance(value, dict):
-                numeric_value = value.get('value')
-                if numeric_value is None:
+        if all_parameters:
+            # Use all_parameters with their reference ranges
+            for param in all_parameters:
+                param_name = param.get('normalized_name') or param.get('parameter_name', '')
+                value = param.get('value')
+                ref_min = param.get('ref_min')
+                ref_max = param.get('ref_max')
+                unit = param.get('unit', '')
+                
+                if value is None or ref_min is None or ref_max is None:
                     continue
-            else:
-                numeric_value = value
-            
-            if param in reference_ranges and numeric_value is not None:
-                ref = reference_ranges[param]
                 
                 try:
-                    numeric_value = float(numeric_value)
+                    numeric_value = float(value)
+                    ref_min_num = float(ref_min)
+                    ref_max_num = float(ref_max)
+                    
+                    ref = {'min': ref_min_num, 'max': ref_max_num, 'unit': unit}
+                    
+                    if numeric_value < ref_min_num:
+                        abnormal_low.append((param_name, numeric_value, ref))
+                    elif numeric_value > ref_max_num:
+                        abnormal_high.append((param_name, numeric_value, ref))
+                    else:
+                        normal_params.append((param_name, numeric_value, ref))
                 except (ValueError, TypeError):
                     continue
-                
-                if numeric_value < ref['min']:
-                    abnormal_low.append((param, numeric_value, ref))
-                    # Check if critically low
-                    if numeric_value < ref['min'] * 0.7:  # 30% below minimum
-                        critical_params.append((param, numeric_value, 'LOW', ref))
-                elif numeric_value > ref['max']:
-                    abnormal_high.append((param, numeric_value, ref))
-                    # Check if critically high
-                    if numeric_value > ref['max'] * 1.3:  # 30% above maximum
-                        critical_params.append((param, numeric_value, 'HIGH', ref))
-                else:
-                    normal_params.append((param, numeric_value, ref))
         
         # Build summary
         summary = []
@@ -1630,13 +1638,14 @@ class MedicalProcessingPipeline:
         
         print("\n✅ Medical Processing Pipeline Ready!")
     
-    def process_single_document(self, file_path: str, show_dashboard: bool = True) -> int:
+    def process_single_document(self, file_path: str, show_dashboard: bool = True, patient_id: Optional[int] = None) -> int:
         """
         Process a single medical document
         
         Args:
             file_path: Path to medical document
             show_dashboard: Whether to show patient dashboard after processing
+            patient_id: Optional existing patient ID to link document to
             
         Returns:
             patient_id of created/updated patient
@@ -1671,39 +1680,11 @@ class MedicalProcessingPipeline:
             print(f"💡 Try using a clearer scan or native PDF")
             return None
         
+        # Extract data using AI
         structured_data = self.ai_extractor.extract_patient_info(extracted_text)
         
-        # Step 3: Store in database
-        print("\n💾 Step 3: Storing in database...")
-        
-        # Insert patient
-        patient_info = structured_data.get('patient_info', {})
-        patient_id = self.db.insert_patient(
-            name=patient_info.get('name', 'Unknown'),
-            age=patient_info.get('age', 0),
-            gender=patient_info.get('gender', 'Unknown'),
-            contact=patient_info.get('contact', '')
-        )
-        
-        print(f"✅ Patient created: ID {patient_id}")
-        
-        # Insert document
-        doc_id = self.db.insert_document(
-            patient_id=patient_id,
-            file_name=os.path.basename(file_path),
-            file_type=os.path.splitext(file_path)[1],
-            file_path=file_path,
-            processed_text=extracted_text
-        )
-        
-        # Insert document sections (hierarchical structure)
-        sections = doc_result.get('sections', [])
-        if sections:
-            print(f"📑 Storing {len(sections)} document sections...")
-            self.db.bulk_insert_document_sections(doc_id, sections)
-            print(f"✅ Document structure saved")
-        
         # Insert blood test
+        patient_info = structured_data.get('patient_info', {})
         test_info = structured_data.get('test_info', {})
         blood_results = structured_data.get('blood_test_results', {})
         
@@ -1714,8 +1695,26 @@ class MedicalProcessingPipeline:
             if not isinstance(value, (dict, list)):
                 simple_blood_results[key] = value
         
+        # Create or get patient if not provided
+        if not patient_id:
+            try:
+                age_val = int(patient_info.get('age')) if patient_info.get('age') else None
+            except:
+                age_val = None
+                
+            patient_id = self.db.insert_patient(
+                name=patient_info.get('name', 'Unknown'),
+                age=age_val,
+                gender=patient_info.get('gender'),
+                contact=patient_info.get('contact', '')
+            )
+            print(f"✅ Patient identified/created: ID {patient_id}")
+
+        # Get test date from top-level or test_info
+        extracted_date = structured_data.get('test_date') or test_info.get('test_date')
+        
         test_data = {
-            'test_date': test_info.get('test_date', datetime.now().strftime('%Y-%m-%d')),
+            'test_date': extracted_date if extracted_date else datetime.now().strftime('%Y-%m-%d'),
             'uploaded_file': os.path.basename(file_path),
             'raw_data': structured_data,
             **simple_blood_results
@@ -1888,7 +1887,8 @@ class MedicalProcessingPipeline:
         
         # Step 5: Generate Medical Summary
         print(f"\n📋 Step 5: Generating medical summary...")
-        summary_text = self.visualizer.generate_medical_summary(patient_info, blood_results)
+        all_params = structured_data.get('all_parameters', [])
+        summary_text = self.visualizer.generate_medical_summary(patient_info, blood_results, all_params)
         print(summary_text)
         
         print(f"\n{'='*60}")

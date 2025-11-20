@@ -58,8 +58,26 @@ class SupabaseManager:
     # ═══════════════════════════════════════════════════════════════
     
     def create_patient(self, name: str, age: int, gender: str, contact: str = None) -> int:
-        """Create a new patient"""
+        """Create a new patient or return existing if matches"""
         try:
+            # Check for existing patient first to prevent duplicates
+            # Match on name, age, and gender (strict match for safety)
+            query = self.client.table("patients").select("patient_id").eq("name", name)
+            
+            if gender:
+                query = query.eq("gender", gender)
+            
+            if age:
+                query = query.eq("age", age)
+                
+            existing = query.execute()
+            
+            if existing.data:
+                existing_id = existing.data[0]["patient_id"]
+                print(f"✅ Found existing patient: {name} (ID: {existing_id})")
+                return existing_id
+
+            # If not found, create new
             data = sanitize_for_json({
                 "name": name,
                 "age": age,
@@ -71,7 +89,7 @@ class SupabaseManager:
             print(f"✅ Patient created: ID {patient_id}")
             return patient_id
         except Exception as e:
-            print(f"❌ Error creating patient: {e}")
+            print(f"❌ Error creating/finding patient: {e}")
             raise
     
     def get_patient(self, patient_id: int) -> Optional[Dict]:
@@ -438,14 +456,7 @@ class SupabaseManager:
     def get_patient_parameters(self, patient_id: int) -> pd.DataFrame:
         """Get all parameters for a patient across all tests"""
         try:
-            # Join blood_tests and test_parameters
-            result = self.client.rpc(
-                'get_patient_parameters',
-                {'p_patient_id': patient_id}
-            ).execute()
-            return pd.DataFrame(result.data)
-        except Exception as e:
-            # Fallback: manual join with test_date
+            # Direct join logic (RPC function likely missing in DB)
             tests = self.get_patient_tests(patient_id)
             if tests.empty:
                 return pd.DataFrame()
@@ -463,6 +474,9 @@ class SupabaseManager:
                     all_params.append(params)
             
             return pd.concat(all_params, ignore_index=True) if all_params else pd.DataFrame()
+        except Exception as e:
+            print(f"❌ Error getting patient parameters: {e}")
+            return pd.DataFrame()
     
     # ═══════════════════════════════════════════════════════════════
     # STUDY OPERATIONS

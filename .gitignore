@@ -81,3 +81,8 @@ yarn.lock
 frontend/build/
 frontend/dist/
 .cache/
+frontend/.env.local
+
+# Node modules cache
+frontend/node_modules/.cache/
+.eslintcache
